@@ -1,87 +1,97 @@
-# Homelab-Plan: Pi-5-Server, WordPress-Editoren & Tapo-Kameras
+# Homelab-Plan v2: Pi-5-Server für flora-hortus-home + WordPress + Kameras
 
-> Stand: 2026-06-17 · Ziel-Server: Raspberry Pi 5 (`192.168.1.235`, SD 512 GB, SSD später) · Dev-Maschine: dieser PC (`192.168.1.250`)
-> Domain: **flow-tech.org** (Hosts: ft/vp/oksug) · Router: TP-Link **Archer MR600** · Gateway `192.168.1.1` = **Starlink**
+> Stand: 2026-06-17 · Server: Raspberry Pi 5 (`192.168.1.235`, SD 512 GB, SSD später)
+> Domain: **flow-tech.org** · Router: TP-Link **Archer MR600** · Gateway `192.168.1.1` = **Starlink**
+> Standort A = Pi/Starlink/Kameras/Garten · Standort B = Garten 50 km entfernt
 
----
+## Architektur-Entscheidungen (verbindlich)
+1. **Zwei Repos, ein Pi, ein Sicherheitskonzept** — kein Code-Merge:
+   - **`homelab`** (dieses Repo) = Infra/Hosting: WordPress, Kamera-Infra, Cloudflare-Tunnel, Tailscale, Pi-Setup, Backup, Monitoring, **Security-Konzept (Quelle der Wahrheit)**.
+   - **`flora-hortus-home`** = Smart-Home-App (NestJS-Server + Mantine-WebUI + ESP32-Firmware + Sizing/Regel-Engine + **neues Kamera-Modul**).
+2. **WordPress = separate Hosting-Last** (eigenes Docker-Netz, eigener öffentlicher Zugang), nicht Teil des Smart-Home-UI.
+3. **Zwei Sicherheitsebenen:**
+   - **Öffentlich (Browser) via Cloudflare Tunnel + Access (E-Mail + MFA):** flora-WebUI, 3 WordPress-Editoren, Kamera-UI. Origins bleiben `localhost`-gebunden (kein offener Port, nur ausgehender Tunnel) + flora-JWT als zweite Tür.
+   - **Privat, nur via Tailscale:** MQTT-Broker, SSH, phpMyAdmin, direkte DB. Niemals öffentlich.
+4. **Standort B → Mini-Gateway + Tailscale:** kleines Gerät an B im Tailnet, lokaler MQTT-Broker an B wird zum Pi an A gebridged. ESP32s reden lokal; der Tunnel ist verschlüsselt.
+5. **Kameras = neues flora-Modul** (Server-Endpunkte + „Kameras"-Seite im WebUI + DB-Entitäten), gespeist von einer go2rtc/Recorder-Infra.
+6. **flora-Persistenz = Postgres/TimescaleDB** (eigener Container), getrennt von WordPress' MariaDB.
 
-## 0. Leitprinzipien
-1. **Pi 5 = einziger Produktionsserver** (24/7). PC ist nur Dev-/Analysemaschine.
-2. **Zwei Zugangsebenen:** öffentlich = nur Editoren via **Cloudflare Tunnel + Access** (Login-Gate). Admin (SSH, phpMyAdmin, Kamera-UI) = nur via **Tailscale**.
-3. **Kein Port-Forwarding** (Starlink CGNAT) — alles ausgehend über Tunnel.
-4. **Secrets nie ins Git** (`.env` gitignored, Repo privat).
-5. **Reproduzierbar** aus Repo + Backups. **Updates kontrolliert.** **Beobachtbar aus der Ferne** (Uptime Kuma + Push).
+## 1. Zieltopologie
 
-## 1. Netzwerk & Sicherheit
+```
+                      Internet (Starlink, CGNAT — keine öffentliche IP)
+                                      │
+        ┌─────────────────────────────┴──────────────────────────────┐
+        │ Cloudflare Tunnel (cloudflared)  +  Access (E-Mail + MFA)    │  ← nur Web-UIs
+        │   ft/vp/oksug.flow-tech.org · app.flow-tech.org · cam.…      │
+        │ Tailscale (WireGuard-Mesh)                                   │  ← SSH, MQTT, DB, Admin
+        └─────────────────────────────┬──────────────────────────────┘
+                          Raspberry Pi 5 (Standort A) — Docker, 24/7
+   ┌──────────────┬───────────────┬──────────────┬───────────────┬──────────────┐
+   flora-server   flora-webui     TimescaleDB     mosquitto       go2rtc+Recorder
+   (NestJS:3000)  (Mantine)       (flora-Daten)   (MQTT, privat)  (Kamera-Engine)
+   3× WordPress + MariaDB · phpMyAdmin/Mailpit (privat) · Uptime-Kuma · cloudflared · tailscale
+                                      │ RTSP (nur LAN)        │ MQTT-Bridge (Tailscale)
+                          Tapo-Kameras (isoliert, kein WAN)   Standort B: Mini-Gateway + ESP32s
+```
 
-### 1.1 Ist-Zustand (gemessen + korrigiert)
-- Flaches Netz `192.168.1.0/24`. **Gateway `192.168.1.1` = Starlink-Router** (Web-UI dort zeigt Starlink).
-- TP-Link **Archer MR600**: hängt laut Topologie hinter dem Switch und liefert ein zweites Netz / dient als AP. Dev-PC, Pi und Kamera sind aber alle im **Starlink-Netz** `192.168.1.0/24`.
-- Pi 5 `.235` (SSH offen), Tapo TC65 `.103` (443+8800 offen, RTSP 554 zu), PC `.250`.
+## 2. Repos & Verantwortung
+| Repo | Inhalt | Deploy |
+|---|---|---|
+| **homelab** | WordPress-Stacks, Kamera-Infra (go2rtc/Recorder/Pruner), cloudflared, Tailscale-Setup, pi-setup, backup, monitoring, Security-Doku | `infra`-Ebene |
+| **flora-hortus-home** | flora-server, flora-webui, shared, firmware, **cameras-Modul** (neu), TimescaleDB-Anbindung | App-Ebene |
 
-### 1.2 ⚠️ Konsequenz der Starlink-Korrektur (Kamera-Isolation)
-Der **Starlink-Standardrouter hat praktisch keine Firewall-/Geräte-Block-Funktionen** — man kann der Kamera dort den Internetzugang nicht sauber sperren. Der **Archer MR600** kann das (MAC-basierte Zugriffssteuerung / Blacklist), hat aber kein echtes VLAN.
+Gemeinsame Klammer: **dieses PLAN.md + ein gemeinsames Docker-Compose-Overlay auf dem Pi**, das beide Stacks startet, plus das eine Sicherheitskonzept.
 
-**Empfohlene Ziel-Topologie für Isolation (Phase 6):**
-- Starlink → **MR600 (WAN-Port)** → Switch → Pi + Kamera(s).
-- Dann ist der **MR600 das Gateway** für Kamera & Server und macht NAT + Zugriffssteuerung.
-- Kamera: feste IP + **Internet via MR600-Blacklist sperren** (Cloud-Phone-Home aus), nur Pi greift lokal per RTSP zu.
-- Alternativ minimal (ohne Umkabeln): Kamera bleibt im Starlink-Netz, Isolation nur „so gut es geht" — schwächer. → Beim Umsetzen entscheiden.
-- **Offene Aktion:** Management-IP des MR600 finden (eigenes Subnetz, z. B. `192.168.0.1`?) und Modus klären (Router vs. AP).
+## 3. Pi 5 — Betrieb beider Stacks
+- **Container-Inventar (Ziel):** flora-server, flora-webui, timescaledb, mosquitto, go2rtc, recorder, pruner, 3× (wordpress+mariadb), phpmyadmin, mailpit, cloudflared, tailscale, uptime-kuma.
+- **⚠️ Ressourcen:** TimescaleDB + 3× MariaDB + Kamera-Aufnahme/Transcoding ist für eine **SD-Karte** grenzwertig. Start auf SD ok, **SSD-Nachrüstung priorisiert** (Aufnahmen + DBs auf SSD). Kamera-KI (Frigate/Hailo) erst nach SSD.
+- Alle Images arm64-fähig ✅.
 
-### 1.3 Risiko-Hinweis Tapo
-Consumer-Tapo telefoniert in die Hersteller-Cloud und hatte CVEs → Internet sperren + nur lokal + Firmware aktuell ist die zentrale Schutzmaßnahme.
+## 4. Netzwerk & Sicherheit
+- **Öffentlich (Cloudflare):** nur Web-UIs, je Host eigene Access-Policy (nur deine E-Mail, MFA). flora-Origin & WP hören `127.0.0.1`, erreichbar nur durch cloudflared.
+- **Privat (Tailscale):** SSH, MQTT (1883), phpMyAdmin, Postgres, MariaDB. Standort-B-Gateway ist Tailnet-Node.
+- **Kamera-Isolation (Phase 6):** `192.168.1.1` = Starlink (kaum Firewall) → Isolation über **MR600** (Kamera-MAC kein WAN; ggf. Umkabelung Starlink→MR600→Switch→Pi/Kamera). Nur der Pi liest RTSP.
+- **flora-Härtung übernehmen/erweitern:** JWT (vorhanden) + Cloudflare Access davor; MQTT-TLS+ACL aktivieren (flora P6-Lücke); kein anonymes mosquitto in Prod.
 
-## 2. Pi 5 — Grundinstallation & Härtung  → `pi-setup/`
-- Eigener sudo-User, **SSH key-only** (Passwort aus), `ufw` (nur SSH aus LAN/Tailnet), `fail2ban`.
-- `unattended-upgrades` (nur Security, Auto-Reboot-Fenster).
-- Docker Engine + Compose v2 (alle Images arm64-fähig ✅).
-- **Tailscale** auf Pi + Laptop + Handy (privater Admin-Zugang).
-- **SD-Hinweis:** 512 GB schnelle Karte ok für Start; für 24/7-Dauerbetrieb (DB-Schreiblast, Kamera-Aufnahme) **SSD nachrüsten** — Aufnahmen ggf. von Anfang an auf separatem Storage.
+## 5. flora-Integration (App-seitige Arbeit)
+- **TimescaleDB:** `DATABASE_URL` setzen → flora nutzt Postgres-Repos (statt Datei-Store). Eigener Container + Volume + Backup.
+- **Kamera-Modul (Spec):**
+  - Server: `cameras`-Modul (NestJS) — Entitäten Kamera (RTSP-URL, Standort, Retention-GB/Std), Endpunkte (Liste, Live-URL, Aufnahmen, Einstellungen); spricht mit go2rtc.
+  - WebUI: „Kameras"-Seite (Live-Kacheln via go2rtc WebRTC/MSE + Wiedergabe der Segmente). i18n DE/EN.
+  - Infra (homelab): go2rtc (Ingest+WebRTC), Recorder (segmentierte mp4), Pruner (GB/Stunden-Retention). Frigate-kompatibel für spätere KI.
+  - SD-Zugriff der Tapo TC65: best effort via `pytapo` (Port 8800); sonst Server-Mitschnitt als verlässliche Quelle.
+- **Standorte:** flora kennt „1 Standort/Garten" + mehrere Gärten → Standort A & B als zwei Gärten/Standort-Einträge. **Neu:** Geräte-Routing je Standort über MQTT-Topics + B-Gateway-Bridge.
 
-## 3. WordPress: Migration PC → Pi + Absicherung  → `sites/`
-- Secrets in `.env` (erledigt), Images gepinnt (`mariadb:12.2`, `wordpress:php8.3-apache`).
-- Migration pro Site: `mysqldump` + `wp_data`-Volume (tar) → Pi → Restore → starten.
-- **Auf dem Pi Passwörter rotieren** (frischer Import), `WP_BIND=127.0.0.1`.
-- WP-Härtung: Auto-Security-Updates, kein „admin"-User, 2FA, Cloudflare Access davor.
+## 6. WordPress (homelab)
+- 3 Sites (`ft/vp/oksug.flow-tech.org`) via Cloudflare Tunnel + Access. Lokal bereits auf gepinnte Images migriert (`mariadb:12.2`, `wordpress:php8.3-apache`), Secrets in `.env`.
+- Dogado-Deploy-Workflow für Live-Gang (siehe `docs/deploy-dogado.md`).
 
-## 4. Cloudflare Tunnel + Access  → `tunnel/`  [Phase 5]
-- Domain-Zone `flow-tech.org` auf Cloudflare. `cloudflared`-Container auf dem Pi.
-- Ingress: `ft.flow-tech.org → flowtech-wp:80`, `vp.flow-tech.org → vogelperspektive-wp:80`, `oksug.flow-tech.org → oksug-wp:80`.
-- **Access-Policy** je Host: nur deine E-Mail (OTP/SSO). phpMyAdmin **nicht** veröffentlichen.
-- ✅ **TLS:** Einstufige Hostnamen sind vom kostenlosen Universal SSL (`*.flow-tech.org`) gedeckt — kein ACM nötig.
-
-## 5. Kamera-Stack (Tapo TC65)  → `cameras/`  [Phase 7]
-- **RTSP einmalig in Tapo-App aktivieren** (Kamerakonto) → `rtsp://user:pass@192.168.1.103:554/stream1`.
-- **go2rtc** (latenzarme Browser-Live-Ansicht) + **Recorder** (segmentierte mp4) + **Retention-Pruner** (einstellbar „X GB" / „5 Std").
-- **SD-Zugriff best effort** via `pytapo` (Port 8800) — falls TC65/Firmware es zulässt; sonst ist der Server-Mitschnitt die verlässliche Quelle.
-- **Frigate-kompatibel** gebaut → KI/Objekterkennung später (ggf. Hailo-8L) ohne Umbau.
-
-## 6. Dogado-Deployment  → `docs/deploy-dogado.md`  [Phase 10]
-- Live-Sites laufen bei Dogado (nicht durch den Tunnel). Theme/Code in Git; Vollmigration via All-in-One WP Migration / Duplicator oder `wp-cli`+SFTP.
-
-## 7. Updates / Monitoring / Backup  → `monitoring/`, `backup/`  [Phase 9]
-- OS: `unattended-upgrades`. Container: gepinnt + Watchtower/Renovate im Fenster. WP: Auto-Security.
-- **Uptime Kuma** überwacht Sites + Kamera, Push bei Ausfall.
-- Backup: nächtlich DB-Dumps + `wp-content` → lokal **+ Offsite** (rclone). Für „Monate weg" kritisch.
+## 7. Updates / Monitoring / Backup
+- OS: `unattended-upgrades`. Container: gepinnt + Watchtower/Renovate im Fenster.
+- **Uptime Kuma** überwacht beide Stacks (WP, flora, Kamera-RTSP, MQTT) + ntfy/Push (flora nutzt ntfy bereits — gemeinsam nutzen).
+- **Backup:** nächtlich `pg_dump` (flora/Timescale) + `mysqldump` (WP) + `wp-content` + flora-Datei-Store/Configs → lokal **+ Offsite** (rclone). Für „Monate weg" kritisch.
 
 ## 8. Phasen
 | Phase | Inhalt | Status |
 |---|---|---|
-| 0 | Analyse, Domain, Modelle | ✅ erledigt |
-| 3 | Repo-Gerüst + Compose-Refactor (lokal) | ✅ dieser Stand |
+| 0 | Analyse beider Repos, Entscheidungen | ✅ |
+| 3a | homelab: WordPress-Refactor lokal | ✅ |
+| B | homelab + flora auf GitHub (f7or7an) | offen — homelab-Push ausstehend |
 | 1–2 | Pi härten + Docker + Tailscale | offen |
-| 4 | WordPress PC → Pi migrieren | offen |
-| 5 | Cloudflare Tunnel + Access | offen |
-| 6 | Netz-Topologie + Kamera-Isolation (MR600) | offen |
-| 7 | Kamera-Stack go2rtc + Recorder + Pruner | offen |
-| 8 | (best effort) pytapo SD-Zugriff | offen |
+| 4 | WordPress + flora-Stack auf Pi (TimescaleDB) | offen |
+| 5 | Cloudflare Tunnel + Access (Web-UIs) | offen |
+| 6 | Netz/Kamera-Isolation (MR600) | offen |
+| 7 | go2rtc/Recorder/Pruner + flora-Kamera-Modul | offen |
+| 8 | Standort-B-Gateway + MQTT-Bridge | offen |
 | 9 | Monitoring + Backup + Offsite | offen |
 | 10 | Dogado-Deploy | offen |
-| später | Frigate/KI | offen |
+| später | Kamera-KI (Frigate/Hailo, nach SSD) | offen |
 
 ## 9. Offene Punkte
-1. MR600: Management-IP + Modus (Router/AP); Ziel-Topologie für Isolation festlegen.
-2. Cloudflare-Account vorhanden? Zone `flow-tech.org` dort aktiv?
-3. ~~TLS-Tiefe~~ — entschieden: einstufige Hostnamen (kostenloses Universal SSL).
-4. Offsite-Backup-Ziel (z. B. Backblaze B2).
+1. Cloudflare-Account/Zone `flow-tech.org` aktiv?
+2. GitHub: leeres privates `homelab`-Repo anlegen (für Push) — gh CLI nicht installiert.
+3. Pi-SSH-Zugang: in Raspberry-Pi-Imager gesetzter User/Passwort?
+4. Standort-B-Gateway: welche Hardware (Pi Zero 2 W / weiterer Pi)?
+5. Offsite-Backup-Ziel (z. B. Backblaze B2).
+6. MR600: Management-IP/Modus für Kamera-Isolation.
