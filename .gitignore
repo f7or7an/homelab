@@ -2,9 +2,6 @@
 .env
 **/.env
 *.secret
-tunnel/credentials/
-tunnel/*.json
-cloudflared/*.json
 
 # Camera recordings / media
 **/recordings/

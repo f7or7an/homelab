@@ -8,8 +8,8 @@
 ## DB startet nicht nach Update
 - Image-Tag prüfen — niemals MariaDB-Major **downgraden** (Volume ist versionsabhängig, aktuell 12.2).
 
-## Tunnel offline / Sites extern nicht erreichbar
-- `docker logs cloudflared`; Cloudflare-Dashboard → Tunnel-Status; Starlink-Internet prüfen.
+## Fernzugriff (Tailscale) funktioniert nicht
+- `tailscale status` auf dem Pi; Tailnet-Verbindung des Clients prüfen; Starlink-Internet prüfen.
 
 ## Kamera kein Bild
 - RTSP testen (`ffprobe …`); Kamera-Strom/LAN; ggf. Internet-Sperre kurz prüfen (Firmware).

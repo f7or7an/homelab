@@ -1,6 +1,6 @@
 # Deployment nach Dogado
 
-Live-Sites laufen bei Dogado (vorbereiteter Linux-/WordPress-Host), **nicht** durch den Tunnel.
+Live-Sites laufen bei Dogado (vorbereiteter Linux-/WordPress-Host), **nicht** auf dem Pi.
 Der Pi ist die Bau-/Editierumgebung.
 
 ## Quelle der Wahrheit
