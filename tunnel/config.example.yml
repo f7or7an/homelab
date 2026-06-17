@@ -1,0 +1,15 @@
+# Copy to config.yml on the Pi and fill in tunnel id + credentials path.
+tunnel: <TUNNEL_ID>
+credentials-file: /etc/cloudflared/credentials/<TUNNEL_ID>.json
+
+ingress:
+  - hostname: ft.flow-tech.org
+    service: http://flowtech-wp:80
+  - hostname: vp.flow-tech.org
+    service: http://vogelperspektive-wp:80
+  - hostname: oksug.flow-tech.org
+    service: http://oksug-wp:80
+  # Kamera-UI später:
+  # - hostname: cam.flow-tech.org
+  #   service: http://go2rtc:1984
+  - service: http_status:404

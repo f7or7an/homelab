@@ -1,0 +1,25 @@
+# Secrets — NEVER commit
+.env
+**/.env
+*.secret
+tunnel/credentials/
+tunnel/*.json
+cloudflared/*.json
+
+# Camera recordings / media
+**/recordings/
+*.mp4
+*.mkv
+
+# Backups
+backup/dumps/
+*.sql
+*.tar
+*.tar.gz
+
+# OS / editor
+Thumbs.db
+.DS_Store
+*.swp
+.idea/
+.vscode/

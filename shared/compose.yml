@@ -1,0 +1,28 @@
+name: shared
+
+# phpMyAdmin + Mailpit — intern only. Bound to 127.0.0.1; on the Pi reachable via Tailscale.
+services:
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: shared-mail
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025"
+      - "127.0.0.1:1025:1025"
+    networks:
+      - websites
+
+  phpmyadmin:
+    image: phpmyadmin:latest
+    container_name: shared-dbadmin
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8081:80"
+    environment:
+      PMA_ARBITRARY: 1
+    networks:
+      - websites
+
+networks:
+  websites:
+    external: true

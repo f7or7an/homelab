@@ -1,0 +1,50 @@
+name: vogelperspektive
+
+services:
+  db:
+    image: mariadb:12.2
+    container_name: vogelperspektive-db
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?set in .env}
+      MARIADB_DATABASE: ${DB_NAME:-wordpress}
+      MARIADB_USER: ${DB_USER:-wordpress}
+      MARIADB_PASSWORD: ${DB_PASSWORD:?set in .env}
+    volumes:
+      - vogelperspektive_db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - websites
+
+  wordpress:
+    image: wordpress:php8.3-apache
+    container_name: vogelperspektive-wp
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${WP_BIND:-0.0.0.0}:${WP_PORT}:80"
+    environment:
+      WORDPRESS_DB_HOST: vogelperspektive-db:3306
+      WORDPRESS_DB_NAME: ${DB_NAME:-wordpress}
+      WORDPRESS_DB_USER: ${DB_USER:-wordpress}
+      WORDPRESS_DB_PASSWORD: ${DB_PASSWORD:?set in .env}
+    volumes:
+      - vogelperspektive_wp_data:/var/www/html
+    networks:
+      - websites
+
+volumes:
+  vogelperspektive_db_data:
+    name: vogelperspektive_db_data
+  vogelperspektive_wp_data:
+    name: vogelperspektive_wp_data
+
+networks:
+  websites:
+    external: true
